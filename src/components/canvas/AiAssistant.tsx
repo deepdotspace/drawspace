@@ -337,8 +337,8 @@ export function AiAssistant({
             signal: controller.signal,
           })
           if (!createRes.ok) throw new Error(`Failed to create chat: ${createRes.status}`)
-          const data = (await createRes.json()) as { chat: { id: string } }
-          return data.chat.id
+          const data = (await createRes.json()) as { chat: { recordId: string } }
+          return data.chat.recordId
         }
         const rememberChat = (id: string) => {
           setChatId(id)
