@@ -7,9 +7,27 @@ test.describe('API tests', () => {
   })
 
   test('WebSocket endpoint exists', async ({ page }) => {
+    // The app itself sits behind the sign-in gate, so open a socket directly:
+    // record rooms accept anonymous connections, and a successful open proves
+    // the /ws route is wired through to the Durable Object.
     await page.goto('/')
-    // Wait for the app to connect its WebSocket (it auto-connects on mount)
-    await page.waitForSelector('[data-testid="app-navigation"]', { timeout: 15000 })
-    // If the app loaded and connected, the WS endpoint works
+    const opened = await page.evaluate(
+      () =>
+        new Promise<boolean>((resolve) => {
+          const ws = new WebSocket(`ws://${location.host}/ws/api-spec-endpoint-check`)
+          const done = (ok: boolean) => {
+            try {
+              ws.close()
+            } catch {
+              /* already closed */
+            }
+            resolve(ok)
+          }
+          ws.onopen = () => done(true)
+          ws.onerror = () => done(false)
+          setTimeout(() => done(false), 10_000)
+        }),
+    )
+    expect(opened).toBe(true)
   })
 })

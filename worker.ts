@@ -16,7 +16,7 @@
 
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
-import { verifyJwt, apiWorkerFetch, platformWorkerFetch, authWorkerFetch } from 'deepspace/worker'
+import { verifyJwt, apiWorkerFetch, platformWorkerFetch, authWorkerFetch, authenticatedRoomRequest, resolveAppRole } from 'deepspace/worker'
 import type { JwtVerifierConfig, VerifyResult } from 'deepspace/worker'
 import { RecordRoom, YjsRoom, CanvasRoom, PresenceRoom, CronRoom, JobRoom } from 'deepspace/worker'
 import type { Job, JobContext, ActionTools, ActionResult, DOManifest, DOBindings } from 'deepspace/worker'
@@ -107,7 +107,13 @@ export class AppCronRoom extends CronRoom<Env> {
  */
 export class AppJobRoom extends JobRoom<Env> {
   constructor(state: DurableObjectState, env: Env) {
-    super(state, env)
+    super(state, env, {
+      authorizeWrite: async (user) => {
+        if (user.userId.startsWith('anon-')) return false
+        const role = await resolveAppRole(env, user.userId)
+        return role === 'member' || role === 'admin'
+      },
+    })
   }
 
   protected async onJob(job: Job, ctx: JobContext): Promise<unknown> {
@@ -401,17 +407,18 @@ app.all('/api/integrations/:name/:endpoint', async (c) => {
 // WebSocket routes
 // ---------------------------------------------------------------------------
 
-// The DO reads identity (userId, userName, userEmail, userImageUrl, role)
-// off the URL it receives and trusts it. Anything the client put on the URL
-// is stripped on every code path; identity is re-applied only from a
-// verified JWT. Three states: no token = anonymous (the SDK's
-// allowAnonymous flow), invalid token = 401, valid token = JWT identity.
+// Rooms ≥0.19 read identity ONLY from internal `x-user-*` headers; anything
+// the client put on the URL or headers is scrubbed by
+// `authenticatedRoomRequest`, and verified JWT identity is re-applied as
+// headers. Three states: no token = anonymous (the SDK's allowAnonymous
+// flow), invalid token = 401, valid token = JWT identity.
 function wsRoute(
   doNamespace: (env: Env) => DurableObjectNamespace,
-  extraParams?: (auth: VerifyResult) => Record<string, string>,
+  extraIdentity?: (auth: VerifyResult, env: Env) => { role?: string } | Promise<{ role?: string }>,
 ) {
   return async (c: any) => {
     const id = c.req.param('roomId') ?? c.req.param('docId') ?? c.req.param('scopeId')
+    if (!id) return new Response('Not found', { status: 404 })
     const url = new URL(c.req.url)
     const token = url.searchParams.get('token')
 
@@ -421,27 +428,15 @@ function wsRoute(
       if (!auth) return new Response('Unauthorized', { status: 401 })
     }
 
-    const doUrl = new URL(c.req.url)
-    doUrl.searchParams.delete('token')
-    for (const k of ['userId', 'userName', 'userEmail', 'userImageUrl', 'role']) {
-      doUrl.searchParams.delete(k)
-    }
-
-    if (auth) {
-      doUrl.searchParams.set('userId', auth.userId)
-      if (auth.claims.name) doUrl.searchParams.set('userName', auth.claims.name)
-      if (auth.claims.email) doUrl.searchParams.set('userEmail', auth.claims.email)
-      if (auth.claims.image) doUrl.searchParams.set('userImageUrl', auth.claims.image)
-      if (extraParams) {
-        for (const [k, v] of Object.entries(extraParams(auth))) {
-          doUrl.searchParams.set(k, v)
-        }
-      }
-    }
+    const roomRequest = authenticatedRoomRequest(
+      c.req.raw,
+      auth,
+      auth ? await extraIdentity?.(auth, c.env) : undefined,
+    )
 
     const ns = doNamespace(c.env)
     const stub = ns.get(ns.idFromName(id))
-    return stub.fetch(new Request(doUrl.toString(), c.req.raw))
+    return stub.fetch(roomRequest)
   }
 }
 
@@ -572,13 +567,10 @@ app.get('/ws/yjs/:docId', async (c) => {
   const role = await resolveDocsYjsRole(c.env, docId, auth.userId)
   if (!role) return new Response('Forbidden', { status: 403 })
 
-  const doUrl = new URL(c.req.url)
-  doUrl.searchParams.set('userId', auth.userId)
-  doUrl.searchParams.set('role', role)
-  doUrl.searchParams.delete('token')
+  const roomRequest = authenticatedRoomRequest(c.req.raw, auth, { role })
 
   const stub = c.env.YJS_ROOMS.get(c.env.YJS_ROOMS.idFromName(docId))
-  return stub.fetch(new Request(doUrl.toString(), c.req.raw))
+  return stub.fetch(roomRequest)
 })
 
 // Canvas boards are private. Unlike the generic `wsRoute` (which would hand
@@ -595,19 +587,10 @@ app.get('/ws/canvas/:docId', async (c) => {
   const role = await resolveCanvasRole(c.env, docId, auth.userId)
   if (!role) return new Response('Forbidden', { status: 403 })
 
-  const doUrl = new URL(c.req.url)
-  doUrl.searchParams.delete('token')
-  for (const k of ['userId', 'userName', 'userEmail', 'userImageUrl', 'role']) {
-    doUrl.searchParams.delete(k)
-  }
-  doUrl.searchParams.set('userId', auth.userId)
-  if (auth.claims.name) doUrl.searchParams.set('userName', auth.claims.name)
-  if (auth.claims.email) doUrl.searchParams.set('userEmail', auth.claims.email)
-  if (auth.claims.image) doUrl.searchParams.set('userImageUrl', auth.claims.image)
-  doUrl.searchParams.set('role', role)
+  const roomRequest = authenticatedRoomRequest(c.req.raw, auth, { role })
 
   const stub = c.env.CANVAS_ROOMS.get(c.env.CANVAS_ROOMS.idFromName(docId))
-  return stub.fetch(new Request(doUrl.toString(), c.req.raw))
+  return stub.fetch(roomRequest)
 })
 
 // Hard-delete a board: remove the metadata record AND wipe the CanvasRoom DO
@@ -637,16 +620,11 @@ app.delete('/api/canvas/:docId', async (c) => {
   return c.json({ ok: true })
 })
 
+// Name/email/image now travel automatically as identity headers from the
+// verified JWT claims — no extra per-route wiring.
 app.get(
   '/ws/presence/:scopeId',
-  wsRoute(
-    (env) => env.PRESENCE_ROOMS,
-    (auth) => ({
-      ...(auth.claims.name ? { userName: auth.claims.name } : {}),
-      ...(auth.claims.email ? { userEmail: auth.claims.email } : {}),
-      ...(auth.claims.image ? { userImageUrl: auth.claims.image } : {}),
-    }),
-  ),
+  wsRoute((env) => env.PRESENCE_ROOMS),
 )
 
 // The only cron is the destructive `purge-trash` sweep, so trigger/pause/resume
@@ -663,16 +641,10 @@ app.get('/ws/cron/:roomId', async (c) => {
   const isAdmin = auth.claims.role === 'admin' || auth.userId === c.env.OWNER_USER_ID
   const role = isAdmin ? 'member' : 'viewer'
 
-  const doUrl = new URL(c.req.url)
-  doUrl.searchParams.delete('token')
-  for (const k of ['userId', 'userName', 'userEmail', 'userImageUrl', 'role']) {
-    doUrl.searchParams.delete(k)
-  }
-  doUrl.searchParams.set('userId', auth.userId)
-  doUrl.searchParams.set('role', role)
+  const roomRequest = authenticatedRoomRequest(c.req.raw, auth, { role })
 
   const stub = c.env.CRON_ROOMS.get(c.env.CRON_ROOMS.idFromName(roomId))
-  return stub.fetch(new Request(doUrl.toString(), c.req.raw))
+  return stub.fetch(roomRequest)
 })
 
 app.get(
@@ -839,7 +811,12 @@ app.get('*', async (c) => {
   const response = await c.env.ASSETS.fetch(c.req.raw)
   if (response.status === 404) {
     const url = new URL(c.req.url)
-    url.pathname = '/index.html'
+    // A FILE, not a client route: a miss must 404. Returning the shell here
+    // is HTML parsed as JavaScript, which is a blank page.
+    if (url.pathname.slice(url.pathname.lastIndexOf('/') + 1).includes('.')) {
+      return c.json({ error: 'not_found' }, 404)
+    }
+    url.pathname = '/'
     return c.env.ASSETS.fetch(new Request(url.toString(), c.req.raw))
   }
   return response

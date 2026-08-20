@@ -674,7 +674,7 @@ function PeerCursors({
               className="absolute left-3.5 top-4 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm"
               style={{ backgroundColor: color }}
             >
-              {p.userName || p.userEmail || 'Guest'}
+              {p.userName || 'Guest'}
             </span>
           </div>
         )

@@ -1,14 +1,23 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import generouted from '@generouted/react-router/plugin'
 import { cloudflare } from '@cloudflare/vite-plugin'
 import checker from 'vite-plugin-checker'
+import { deepspaceBuild } from 'deepspace/build'
+
+const appDir = fileURLToPath(new URL('.', import.meta.url))
 
 export default defineConfig({
   plugins: [
     react(),
     generouted(),
     cloudflare(),
+    // SDK-owned build hooks: the build-time app-id define and the
+    // build-preview `.dev.vars` cleanup (see docs/migrations/
+    // build-preview-secrets.md in the SDK) — fixes arrive with version
+    // bumps instead of app edits.
+    deepspaceBuild({ appDir }),
     // Runs the Rules of Hooks lint (see eslint.config.js) automatically, so
     // there's no separate step to remember: a violation surfaces as an overlay
     // during `deepspace dev` and fails the build during `deepspace deploy`.

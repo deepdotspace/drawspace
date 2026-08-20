@@ -6,7 +6,10 @@ export const usersSchema: CollectionSchema = {
   columns: [...USERS_COLUMNS],
   permissions: {
     viewer: { read: 'own', create: false, update: 'own', delete: false },
-    member: { read: true, create: false, update: 'own', delete: false },
+    // `read: 'own'` — the 0.23 safer default. Full users rows (email + any
+    // future profile columns) stay private; the ManageDialog roster uses
+    // `useUsers()`, which serves the public-identity projection regardless.
+    member: { read: 'own', create: false, update: 'own', delete: false },
     admin: { read: true, create: false, update: true, delete: true },
   },
 }

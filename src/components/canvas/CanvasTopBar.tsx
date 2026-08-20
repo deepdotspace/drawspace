@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import { getUserColor, useUser, type PresencePeerClient } from 'deepspace'
+import { getUserColor, useUser, useUserLookup, type PresencePeerClient } from 'deepspace'
 import { Lock, PanelLeft, PanelLeftClose, Pencil, Share2, Users } from 'lucide-react'
 
 interface CanvasTopBarProps {
@@ -75,6 +75,9 @@ function Avatar({
  */
 function OnlinePresence({ peers }: { peers: PresencePeerClient[] }) {
   const { user } = useUser()
+  // 0.23 presence peers carry public identity only (userId + userName);
+  // email/avatar come from the users lookup instead.
+  const { getUser } = useUserLookup()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -113,16 +116,19 @@ function OnlinePresence({ peers }: { peers: PresencePeerClient[] }) {
         aria-label={onlineLabel}
         className="flex items-center rounded-full p-0.5 transition-colors hover:bg-accent"
       >
-        {shown.map((p, i) => (
-          <Avatar
-            key={p.userId}
-            name={p.userName}
-            email={p.userEmail}
-            imageUrl={p.userImageUrl}
-            color={getUserColor(p.userId)}
-            overlap={i > 0}
-          />
-        ))}
+        {shown.map((p, i) => {
+          const info = getUser(p.userId)
+          return (
+            <Avatar
+              key={p.userId}
+              name={p.userName || info?.name || ''}
+              email={info?.email ?? ''}
+              imageUrl={info?.imageUrl}
+              color={getUserColor(p.userId)}
+              overlap={i > 0}
+            />
+          )
+        })}
         {overflow > 0 && (
           <span className="-ml-2 flex h-7 w-7 items-center justify-center rounded-full border-2 border-card bg-muted text-[10.5px] font-semibold text-muted-foreground">
             +{overflow}
@@ -144,15 +150,18 @@ function OnlinePresence({ peers }: { peers: PresencePeerClient[] }) {
             imageUrl={user?.imageUrl}
             color={getUserColor(user?.id ?? 'you')}
           />
-          {peers.map((p) => (
-            <PresenceRow
-              key={p.userId}
-              name={p.userName || p.userEmail || 'Guest'}
-              email={p.userEmail}
-              imageUrl={p.userImageUrl}
-              color={getUserColor(p.userId)}
-            />
-          ))}
+          {peers.map((p) => {
+            const info = getUser(p.userId)
+            return (
+              <PresenceRow
+                key={p.userId}
+                name={p.userName || info?.name || 'Guest'}
+                email={info?.email ?? ''}
+                imageUrl={info?.imageUrl}
+                color={getUserColor(p.userId)}
+              />
+            )
+          })}
         </div>
       )}
     </div>
