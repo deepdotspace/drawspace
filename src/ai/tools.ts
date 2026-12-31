@@ -111,7 +111,7 @@ function buildZodSchema(def: ToolSchema) {
       case 'string':  s = z.string(); break
       case 'number':  s = z.number(); break
       case 'boolean': s = z.boolean(); break
-      case 'object':  s = z.record(z.unknown()); break
+      case 'object':  s = z.record(z.string(), z.unknown()); break
       case 'array':   s = z.array(z.unknown()); break
       default:        s = z.unknown(); break
     }

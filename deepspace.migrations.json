@@ -1,5 +1,25 @@
 [
   "2026-08-canonical-app-identity-wire",
   "2026-08-worker-owned-not-found",
-  "2026-08-secure-room-boundaries"
+  "2026-08-secure-room-boundaries",
+  "2026-08-action-tools-delete-where",
+  "2026-08-build-injected-app-id",
+  "2026-08-action-routes-bearer-guard",
+  "2026-09-files-session-cookie-reads",
+  "2026-09-ai-sdk-7",
+  "2026-10-integrations-sign-in",
+  "2026-10-agent-tool-context",
+  "2026-10-public-page-seo",
+  "2026-11-composio-user-billing",
+  "2026-11-route-param-lookups",
+  "2026-11-sdk-action-tools",
+  "2026-11-job-visibility",
+  "2026-11-sign-in-return",
+  "2026-12-integration-allowlist",
+  "2026-12-scaffold-focus-and-popups",
+  "2026-12-local-debug-routes",
+  "2026-12-agent-discovery",
+  "2026-12-chat-stream-recovery",
+  "2026-12-preview-viewport",
+  "2026-12-agent-receipts"
 ]

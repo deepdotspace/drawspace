@@ -1,4 +1,8 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
+import { appIdDefine } from 'deepspace/build'
+
+const appDir = fileURLToPath(new URL('.', import.meta.url))
 
 /**
  * Dedicated Vitest config — intentionally does NOT reuse vite.config.ts.
@@ -15,6 +19,7 @@ import { defineConfig } from 'vitest/config'
  * Cloudflare plugin in here.
  */
 export default defineConfig({
+  define: appIdDefine({ appDir }),
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],

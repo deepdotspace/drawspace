@@ -12,7 +12,8 @@ export default defineConfig({
   plugins: [
     react(),
     generouted(),
-    cloudflare(),
+    // Applies the app's static headers and redirects in local runs too.
+    cloudflare({ experimental: { headersAndRedirectsDevModeSupport: true } }),
     // SDK-owned build hooks: the build-time app-id define and the
     // build-preview `.dev.vars` cleanup (see docs/migrations/
     // build-preview-secrets.md in the SDK) — fixes arrive with version

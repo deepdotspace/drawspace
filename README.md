@@ -33,8 +33,8 @@ Deploy your own copy in three commands:
 
 ```sh
 npm install
-npx deepspace login     # one-time, opens a browser tab
-npx deepspace deploy    # -> <name>.app.space
+npx deepspace auth login  # one-time, opens a browser tab
+npx deepspace deploy      # -> <name>.app.space
 ```
 
 Auth, the database, real-time sync, and hosting all come from DeepSpace, so

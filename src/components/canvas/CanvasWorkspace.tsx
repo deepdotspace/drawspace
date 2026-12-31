@@ -119,7 +119,7 @@ export function CanvasWorkspace() {
   const { createConfirmed, put } = useMutations<CanvasDocument>('canvases')
   const { records: folders } = useQuery<FolderDocument>('folders', { orderBy: 'createdAt' })
   const {
-    create: createFolder,
+    createConfirmed: createFolder,
     put: putFolder,
     remove: removeFolder,
   } = useMutations<FolderDocument>('folders')
@@ -142,7 +142,7 @@ export function CanvasWorkspace() {
     if (status === 'loading' || creatingRef.current) return
     if (allCanvases.length === 0 && canCreate && user) {
       creatingRef.current = true
-      void createConfirmed({ title: 'My Drawing', ownerId: user.id }).catch(() => {
+      void createConfirmed({ title: 'My Drawing', ownerId: user.id }, { waitForReady: true }).catch(() => {
         creatingRef.current = false
       })
     }
@@ -169,7 +169,7 @@ export function CanvasWorkspace() {
     if (!user || creatingNew) return
     setCreatingNew(true)
     try {
-      const id = await createConfirmed({ title: 'Untitled', ownerId: user.id })
+      const id = await createConfirmed({ title: 'Untitled', ownerId: user.id }, { waitForReady: true })
       if (id) setSelectedId(id)
     } catch {
       // The SDK surfaces write failures via toast; nothing to add here.
@@ -189,7 +189,7 @@ export function CanvasWorkspace() {
   const handleNewFolder = useCallback(async () => {
     if (!user) return
     try {
-      await createFolder({ name: 'New folder', ownerId: user.id })
+      await createFolder({ name: 'New folder', ownerId: user.id }, { waitForReady: true })
     } catch {
       // Write failures surface via toast from the SDK.
     }

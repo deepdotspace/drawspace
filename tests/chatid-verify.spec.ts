@@ -11,7 +11,7 @@
 import { test, expect } from 'deepspace/testing'
 
 test('create-chat returns recordId and the send guard accepts it', async ({ users }) => {
-  const [user] = await users(['Collab A'])
+  const [user] = await users(1)
   await user.page.goto('/')
 
   const result = await user.page.evaluate(async () => {

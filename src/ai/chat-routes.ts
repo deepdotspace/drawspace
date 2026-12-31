@@ -13,7 +13,7 @@
  */
 
 import type { Hono } from 'hono'
-import { streamText, stepCountIs } from 'ai'
+import { createUIMessageStreamResponse, isStepCount, streamText, toUIMessageStream } from 'ai'
 import type { ModelMessage } from 'ai'
 import {
   createDeepSpaceAI,
@@ -32,6 +32,7 @@ import {
 } from 'deepspace/worker'
 import type { ChatTurn, VerifyResult } from 'deepspace/worker'
 import { schemas } from '../schemas.js'
+import { SCOPE_ID } from '../scope.js'
 import { buildSystemPrompt, buildTools } from './tools.js'
 import { buildCanvasTools, buildCanvasSystemPrompt, type CanvasContext } from './canvas-tools.js'
 import { makeCanvasExecutor } from './canvas-executor.js'
@@ -48,7 +49,7 @@ type ResolveAuth = (req: Request, env: Env) => Promise<VerifyResult | null>
 // never drift (drift used to surface as silent 400s "Unknown modelId").
 
 function recordRoomStub(env: Env): DurableObjectStub {
-  return env.RECORD_ROOMS.get(env.RECORD_ROOMS.idFromName(`app:${env.APP_NAME}`))
+  return env.RECORD_ROOMS.get(env.RECORD_ROOMS.idFromName(SCOPE_ID))
 }
 
 // Cap on user-supplied content length. Far above any realistic message;
@@ -218,7 +219,7 @@ export function registerAiChatRoutes(
     }
 
     // Load history WITHOUT writing the new user row yet — both user and
-    // assistant rows are persisted together inside `onFinish` (transactional).
+    // assistant rows are persisted together inside `saveTurn` (transactional).
     // If `streamText` errors or the client navigates away, nothing persists,
     // so the DB never accumulates orphan user rows from failed retries.
     const history = await loadMessages(stub, chatId, auth.userId)
@@ -232,7 +233,7 @@ export function registerAiChatRoutes(
     }))
 
     // Append the in-flight user message in memory so the LLM sees it; the
-    // actual DO write happens in onFinish (transactional with the assistant).
+    // actual DO write happens in saveTurn (transactional with the assistant).
     // Then dedup consecutive user messages — defense-in-depth for legacy
     // chats with orphan user rows AND for the rare case where a prior turn's
     // user-write succeeded but the assistant-write failed both retries.
@@ -317,105 +318,116 @@ export function registerAiChatRoutes(
     // which broke for users whose clock was ahead of the server.
     const asstId = `asst-${Date.now()}-${crypto.randomUUID()}`
 
+    // Persist the finished turn. Called once, when the stream ends or is aborted.
+    const saveTurn = async (text: string, responseMessages: ModelMessage[]) => {
+      const parts = buildUiParts(responseMessages)
+      if (text.trim() === '' && parts.length === 0) {
+        console.warn('[ai-chat] FINISH empty turn, skipping persist')
+        return
+      }
+
+      // Persist user + assistant + metadata together. saveTurn runs on stream
+      // end (success or post-step abort once at least one step has run); for an
+      // abort with zero steps no rows persist. This is the single transactional
+      // write point for the turn. Order matters: user FIRST so chronological
+      // reads are correct, then assistant. If user-write exhausts retries we
+      // ABORT the assistant write — otherwise we'd persist an assistant row
+      // with no preceding user row, breaking the invariant relied on by the
+      // dedup + turnsToCoreMessages loop on the next turn.
+      const writeWithRetry = async (label: string, fn: () => Promise<unknown>): Promise<boolean> => {
+        try { await fn(); return true } catch (err) {
+          console.error(`[ai-chat] ${label} failed, retrying once:`, err)
+          try { await fn(); return true } catch (retryErr) {
+            console.error(`[ai-chat] ${label} retry failed:`, retryErr)
+            return false
+          }
+        }
+      }
+
+      const userOk = await writeWithRetry('user message', () => appendMessage(stub, {
+        id: userMessageId,
+        chatId,
+        userId: auth.userId,
+        role: 'user',
+        content,
+      }))
+      if (!userOk) {
+        console.error('[ai-chat] FINISH aborting — user write failed; skipping assistant + metadata to avoid orphan rows')
+        return
+      }
+      await writeWithRetry('assistant message', () => appendMessage(stub, {
+        id: asstId,
+        chatId,
+        userId: auth.userId,
+        role: 'assistant',
+        content: text,
+        ...(parts.length > 0 ? { parts } : {}),
+      }))
+      await writeWithRetry('chat metadata', async () => {
+        // Re-fetch so a mid-stream rename by the user isn't clobbered by a
+        // stale "auto-title" derived from the captured `chat` snapshot.
+        // (Note: a tiny TOCTOU window remains between this getChat and the
+        // updateChat below — accepted as low-impact; would need a CAS API
+        // on the DO to fully close.)
+        const fresh = await getChat(stub, chatId, auth.userId)
+        const patch: { title?: string; model?: string } = { model: usedModelId }
+        if (fresh && (!fresh.title || fresh.title === 'New chat')) {
+          patch.title = deriveTitle(content)
+        }
+        await updateChat(stub, chatId, auth.userId, patch)
+      })
+    }
+
     const result = streamText({
       model: ai(usedModelId),
-      system: systemText,
+      instructions: systemText,
       messages,
       tools,
       // Cap the multi-step tool loop. The canvas batch tools (canvas_drawDiagram
       // / canvas_createShapes) build a whole diagram in a single call, so a turn
       // rarely needs many steps — but allow headroom for the model to draw, read
       // back, and adjust. Each step is a full LLM round-trip, so don't set this
-      // arbitrarily high. v4's `maxSteps` shape; v5 expresses it as `stopWhen`.
-      stopWhen: stepCountIs(12),
+      // arbitrarily high. `stopWhen` replaced v4's `maxSteps`.
+      stopWhen: isStepCount(12),
       // Propagate the request's AbortSignal so when the client navigates away
-      // mid-stream the AI provider call is cancelled and onFinish is skipped —
-      // no orphan rows persist, no wasted tokens.
+      // mid-stream the AI provider call is cancelled and no more
+      // tokens are spent.
       abortSignal: c.req.raw.signal,
       onError: ({ error }) => {
         console.error('[ai-chat] streamText error:', error)
       },
-      onFinish: async ({ text, response }) => {
-        const parts = buildUiParts(response.messages as ModelMessage[])
-        if (text.trim() === '' && parts.length === 0) {
-          console.warn('[ai-chat] FINISH empty turn, skipping persist')
-          return
-        }
-
-        // Persist user + assistant + metadata together. onFinish fires on stream
-        // end (success or post-step abort once at least one step has run); for an
-        // abort with zero steps no rows persist. This is the single transactional
-        // write point for the turn. Order matters: user FIRST so chronological
-        // reads are correct, then assistant. If user-write exhausts retries we
-        // ABORT the assistant write — otherwise we'd persist an assistant row
-        // with no preceding user row, breaking the invariant relied on by the
-        // dedup + turnsToCoreMessages loop on the next turn.
-        const writeWithRetry = async (label: string, fn: () => Promise<unknown>): Promise<boolean> => {
-          try { await fn(); return true } catch (err) {
-            console.error(`[ai-chat] ${label} failed, retrying once:`, err)
-            try { await fn(); return true } catch (retryErr) {
-              console.error(`[ai-chat] ${label} retry failed:`, retryErr)
-              return false
-            }
-          }
-        }
-
-        const userOk = await writeWithRetry('user message', () => appendMessage(stub, {
-          id: userMessageId,
-          chatId,
-          userId: auth.userId,
-          role: 'user',
-          content,
-        }))
-        if (!userOk) {
-          console.error('[ai-chat] FINISH aborting — user write failed; skipping assistant + metadata to avoid orphan rows')
-          return
-        }
-        await writeWithRetry('assistant message', () => appendMessage(stub, {
-          id: asstId,
-          chatId,
-          userId: auth.userId,
-          role: 'assistant',
-          content: text,
-          ...(parts.length > 0 ? { parts } : {}),
-        }))
-        await writeWithRetry('chat metadata', async () => {
-          // Re-fetch so a mid-stream rename by the user isn't clobbered by a
-          // stale "auto-title" derived from the captured `chat` snapshot.
-          // (Note: a tiny TOCTOU window remains between this getChat and the
-          // updateChat below — accepted as low-impact; would need a CAS API
-          // on the DO to fully close.)
-          const fresh = await getChat(stub, chatId, auth.userId)
-          const patch: { title?: string; model?: string } = { model: usedModelId }
-          if (fresh && (!fresh.title || fresh.title === 'New chat')) {
-            patch.title = deriveTitle(content)
-          }
-          await updateChat(stub, chatId, auth.userId, patch)
-        })
+      onEnd: ({ text, responseMessages }) => saveTurn(text, responseMessages),
+      // `onEnd` is skipped on abort; keep the steps that did complete.
+      onAbort: async ({ steps }) => {
+        const last = steps.at(-1)
+        if (last) await saveTurn(last.text, steps.flatMap((step) => step.response.messages))
       },
     })
 
-    return result.toUIMessageStreamResponse({
+    return createUIMessageStreamResponse({
       headers: {
         // Lets the client tag its in-flight assistant overlay with the same id
-        // the worker will use when persisting on `onFinish`, so dedup against
+        // the worker will use when persisting the turn, so dedup against
         // the WebSocket-broadcast row is by id (clock-skew-proof).
         'X-Asst-Id': asstId,
       },
-      // Reasoning models (o-series, Claude with extended thinking) emit
-      // `reasoning-start`/`reasoning-delta`/`reasoning-end` chunks. We
-      // don't render them today — pass them through and the user sees a
-      // stuck spinner during long thinks. Opt out at the boundary until
-      // the UI gains a "thinking" disclosure block.
-      sendReasoning: false,
-      onError: (error: unknown): string => {
-        // The return value becomes the user-visible `errorText` for every
-        // `tool-input-error` / `tool-output-error` chunk and stream-level
-        // error. Surface the real message so RBAC denials and validation
-        // failures are debuggable; log full detail server-side.
-        console.error('[ai-chat] response error:', error)
-        return error instanceof Error ? error.message : String(error)
-      },
+      stream: toUIMessageStream({
+        stream: result.stream,
+        // Reasoning models (o-series, Claude with extended thinking) emit
+        // `reasoning-start`/`reasoning-delta`/`reasoning-end` chunks. We
+        // don't render them today — pass them through and the user sees a
+        // stuck spinner during long thinks. Opt out at the boundary until
+        // the UI gains a "thinking" disclosure block.
+        sendReasoning: false,
+        onError: (error: unknown): string => {
+          // The return value becomes the user-visible `errorText` for every
+          // `tool-input-error` / `tool-output-error` chunk and stream-level
+          // error. Surface the real message so RBAC denials and validation
+          // failures are debuggable; log full detail server-side.
+          console.error('[ai-chat] response error:', error)
+          return error instanceof Error ? error.message : String(error)
+        },
+      }),
     })
   })
 }

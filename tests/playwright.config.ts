@@ -1,34 +1,30 @@
 import { defineConfig } from '@playwright/test'
+import { chromiumLaunchOptions } from 'deepspace/testing'
 
-/**
- * Port comes from $DEEPSPACE_PORT (set by `deepspace test [--port N]`),
- * defaulting to 5173. The same port is passed to vite via --strictPort so
- * a busy address fails fast rather than silently rebinding to 5174.
- *
- * To run multiple apps in parallel, give each one a different port:
- *   DEEPSPACE_PORT=5180 npx deepspace dev   (terminal 1, app A)
- *   DEEPSPACE_PORT=5181 npx deepspace dev   (terminal 2, app B)
- *   DEEPSPACE_PORT=5180 npx deepspace test  (terminal 3, against A)
- */
+// `deepspace test run [--port N]` sets DEEPSPACE_PORT. --strictPort and
+// reuseExistingServer: false make a busy port fail instead of testing another app.
 const PORT = Number(process.env.DEEPSPACE_PORT ?? 5173)
-const BASE_URL = `http://localhost:${PORT}`
+const BASE_URL = `http://127.0.0.1:${PORT}`
 
 export default defineConfig({
   testDir: '.',
   testMatch: '**/*.spec.ts',
-  globalSetup: './helpers/global-setup.ts',
   timeout: 30_000,
   retries: 0,
+  // The signed-in specs share two test accounts, so files run one at a time.
+  workers: 1,
   use: {
     baseURL: BASE_URL,
     headless: true,
+    launchOptions: chromiumLaunchOptions(),
   },
   webServer: {
-    command: `npx vite --port ${PORT} --strictPort --host`,
+    command: `npx vite --port ${PORT} --strictPort --host 127.0.0.1`,
     cwd: '..',
-    url: BASE_URL,
-    reuseExistingServer: true,
-    timeout: 30_000,
+    // Ready once the worker behind /api/* answers, not just vite.
+    url: `${BASE_URL}/api/auth/ok`,
+    reuseExistingServer: false,
+    timeout: 60_000,
     stdout: 'pipe',
     stderr: 'pipe',
   },

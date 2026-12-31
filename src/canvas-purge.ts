@@ -17,6 +17,7 @@
  */
 
 import type { Env } from '../worker.js'
+import { SCOPE_ID } from './scope.js'
 
 /** How long a soft-deleted board lingers in Trash before it's hard-purged. */
 export const PURGE_RETENTION_DAYS = 30
@@ -50,7 +51,7 @@ interface CanvasQueryRecord {
 }
 
 function recordRoomStub(env: Env): DurableObjectStub {
-  return env.RECORD_ROOMS.get(env.RECORD_ROOMS.idFromName(`app:${env.APP_NAME}`))
+  return env.RECORD_ROOMS.get(env.RECORD_ROOMS.idFromName(SCOPE_ID))
 }
 
 /**
