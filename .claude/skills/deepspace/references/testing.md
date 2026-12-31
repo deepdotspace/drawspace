@@ -140,8 +140,8 @@ Public signup is intentionally disabled. Tests sign in (not sign up) using crede
 ```bash
 # Only when the pool is genuinely below N:
 npx deepspace login   # if not already
-npx deepspace test-accounts create --email test-1-1776798210521@deepspace.test --password Pass123! --name "Test User 1"
-npx deepspace test-accounts create --email test-2-1776798210521@deepspace.test --password Pass123! --name "Test User 2"
+npx deepspace test-accounts create --email "test-1-$(openssl rand -hex 6)@deepspace.test" --password "$(openssl rand -base64 24)" --name "Test User 1"
+npx deepspace test-accounts create --email "test-2-$(openssl rand -hex 6)@deepspace.test" --password "$(openssl rand -base64 24)" --name "Test User 2"
 ```
 
 Credentials persist at `~/.deepspace/test-accounts.json` (mode 0600). Emails must end `@deepspace.test`. Run any creation in the same session — don't silently skip collab tests or punt with "requires manual QA." Run `npx deepspace test-accounts --help` for the full CLI (includes `delete --email`, `clear`, `clear --label e2e`, `clear --yes` for cleanup).
